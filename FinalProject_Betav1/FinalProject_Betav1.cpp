@@ -136,6 +136,7 @@ namespace
 class PacmanGame
 {
 public:
+
     PacmanGame()
         : window(VideoMode(WINDOW_WIDTH, WINDOW_HEIGHT), "Pac-Man - CGT 215"),
         physicsWorld(Vector2f(0.0f, 0.0f))
@@ -145,12 +146,13 @@ public:
 
         if (!font.loadFromFile("C:/Windows/Fonts/arial.ttf"))
         {
-            // If Arial is unavailable, the game still runs; text is simply omitted.
             hasFont = false;
         }
 
-        resetGame();
+        // Start on the introduction screen.
+        state = State::Menu;
     }
+
 
     void run()
     {
@@ -168,7 +170,7 @@ public:
     }
 
 private:
-    enum class State { Menu, Playing, GameOver, Won };
+    enum class State { Menu, Playing, Paused, GameOver, Won };
 
     RenderWindow window;
     World physicsWorld;
@@ -260,8 +262,10 @@ physicsWorld.AddPhysicsBody(ghostBodies.back());
             Color(70, 220, 240), Color(255, 160, 55)
         };
         const Vector2i starts[4] = {
-            Vector2i(9, 9), Vector2i(9, 9),
-            Vector2i(9, 9), Vector2i(9, 9)
+            Vector2i(6, 9),
+            Vector2i(7, 9),
+            Vector2i(12, 9),
+            Vector2i(13, 9)
         };
 
         int i = 0;
@@ -288,9 +292,11 @@ physicsWorld.AddPhysicsBody(ghostBodies.back());
                 if (c == '.' || c == 'o') ++dotsRemaining;
     }
 
+
     void handleEvents()
     {
         Event event;
+
         while (window.pollEvent(event))
         {
             if (event.type == Event::Closed)
@@ -298,29 +304,73 @@ physicsWorld.AddPhysicsBody(ghostBodies.back());
 
             if (event.type == Event::KeyPressed)
             {
-                if (event.key.code == Keyboard::Escape)
+                Keyboard::Key key = event.key.code;
+
+                // ESC returns to menu or closes the game.
+                if (key == Keyboard::Escape)
                 {
-                    if (state == State::Playing) state = State::Menu;
-                    else window.close();
+                    if (state == State::Playing ||
+                        state == State::Paused)
+                    {
+                        state = State::Menu;
+                    }
+                    else
+                    {
+                        window.close();
+                    }
+
+                    continue;
                 }
 
+                // Start the game from the menu.
                 if (state == State::Menu &&
-                    (event.key.code == Keyboard::Enter || event.key.code == Keyboard::Space))
+                    (key == Keyboard::Enter ||
+                        key == Keyboard::Space))
+                {
                     resetGame();
+                    continue;
+                }
+                
 
-                if ((state == State::GameOver || state == State::Won) &&
-                    (event.key.code == Keyboard::Enter || event.key.code == Keyboard::Space))
+                // Restart after winning or losing.
+                if ((state == State::GameOver ||
+                    state == State::Won) &&
+                    (key == Keyboard::Enter ||
+                        key == Keyboard::Space))
+                {
                     resetGame();
+                    continue;
+                }
 
+                // Pause the game.
                 if (state == State::Playing)
                 {
-                    Vector2i d = directionFromKey(event.key.code);
+                    if (key == Keyboard::P ||
+                        key == Keyboard::Space)
+                    {
+                        state = State::Paused;
+                        continue;
+                    }
+
+                    Vector2i d = directionFromKey(key);
+
                     if (d != Vector2i(0, 0))
                         requestedDirection = d;
+                }
+
+                // Resume the game.
+                else if (state == State::Paused)
+                {
+                    if (key == Keyboard::P ||
+                        key == Keyboard::Space)
+                    {
+                        state = State::Playing;
+                    }
                 }
             }
         }
     }
+
 
     bool canMoveTo(Vector2f position) const
     {
@@ -386,36 +436,72 @@ physicsWorld.AddPhysicsBody(ghostBodies.back());
         animationTimer += dt;
     }
 
-    void updateGhosts(float dt)
+    
+void updateGhosts(float dt)
+{
+    for (auto& ghost : ghosts)
     {
-        ghostDecisionTimer += dt;
+        // Find the center of the ghost's current target tile.
+        Vector2f target = cellCenter(ghost.cell);
+        Vector2f delta = target - ghost.position;
 
-        for (auto& ghost : ghosts)
+        float distance = std::sqrt(
+            delta.x * delta.x + delta.y * delta.y
+        );
+
+        // If the ghost has reached its target tile,
+        // calculate its next destination.
+        if (distance < 1.0f)
         {
-            Vector2f target = cellCenter(ghost.cell);
-            Vector2f delta = target - ghost.position;
-            float length = std::sqrt(delta.x * delta.x + delta.y * delta.y);
+            ghost.position = target;
 
-            if (length < 2.0f)
+            std::vector<Vector2i> path =
+                shortestPath(map, ghost.cell, playerCell);
+
+            if (!path.empty())
             {
-                ghost.position = target;
-                auto path = shortestPath(map, ghost.cell, playerCell);
-                if (!path.empty())
-                    ghost.cell = path.front();
-            }
-            else
-            {
-                Vector2f direction = delta / length;
-                float speed = (powerTimer > 0.0f) ? GHOST_SPEED * 0.55f : GHOST_SPEED;
-                float step = std::min(length, speed * dt);
-                ghost.position += direction * step;
+                ghost.cell = path.front();
             }
 
-            auto body = ghostBodies.begin();
-            std::advance(body, ghost.bodyIndex);
-            body->setCenter(ghost.position);
+            target = cellCenter(ghost.cell);
+            delta = target - ghost.position;
+
+            distance = std::sqrt(
+                delta.x * delta.x + delta.y * delta.y
+            );
         }
+
+        // Move the ghost toward its destination.
+        if (distance > 0.1f)
+        {
+            Vector2f direction = delta / distance;
+
+            // Give each ghost a slightly different speed.
+            float ghostSpeeds[4] = {
+                GHOST_SPEED,
+                GHOST_SPEED * 0.85f,
+                GHOST_SPEED * 1.10f,
+                GHOST_SPEED * 0.95f
+            };
+
+            float speed = ghostSpeeds[ghost.bodyIndex];
+
+            if (powerTimer > 0.0f)
+                speed *= 0.55f;
+
+            float step = std::min(distance, speed * dt);
+
+            ghost.position += direction * step;
+        }
+
+        // Synchronize the SFPhysics body.
+        auto body = ghostBodies.begin();
+        std::advance(body, ghost.bodyIndex);
+
+        body->setCenter(ghost.position);
     }
+}
+
 
     void collectAtPlayer()
     {
@@ -618,6 +704,31 @@ physicsWorld.AddPhysicsBody(ghostBodies.back());
                 window.draw(pupil);
                 pupil.setPosition(ghost.position.x + 3.0f, ghost.position.y - 3.0f);
                 window.draw(pupil);
+            }
+
+            if (state == State::Paused)
+            {
+                // Dark transparent overlay.
+                RectangleShape overlay(
+                    Vector2f(
+                        static_cast<float>(WINDOW_WIDTH),
+                        static_cast<float>(ROWS * TILE)
+                    )
+                );
+
+                overlay.setPosition(0, HUD_HEIGHT);
+                overlay.setFillColor(Color(0, 0, 0, 190));
+
+                window.draw(overlay);
+
+                // Pause message.
+                drawText("PAUSED", 220, 290, 42, Color::Yellow);
+
+                drawText("Press P or SPACE to resume",
+                    125, 355, 22, Color::White);
+
+                drawText("Press ESC to return to menu",
+                    130, 400, 18, Color(180, 180, 180));
             }
 
             if (state == State::GameOver)
